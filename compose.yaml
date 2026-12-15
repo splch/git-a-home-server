@@ -1,9 +1,8 @@
 # The whole server. CI applies this file on every push to master.
-name: home
+name: git-home
 
 configs:
-  # Routes: one site block per service. `http://` serves plain HTTP; remove it
-  # once the names are public DNS names and Caddy will get certificates itself.
+  # Add a site block for each web service.
   caddyfile:
     content: &caddyfile |
       http://git.localhost {
@@ -16,10 +15,11 @@ configs:
   runner:
     content: &runner |
       runner:
+        capacity: 1
         labels: [docker] # jobs set their own image
         shutdown_timeout: 1h # finish the running job before stopping
       container:
-        network: home_default # jobs reach Forgejo at http://forgejo:3000
+        network: ${COMPOSE_PROJECT_NAME}_default # jobs reach Forgejo at http://forgejo:3000
         docker_host: automount # jobs get the host's Docker socket
       server:
         connections:
@@ -41,7 +41,7 @@ services:
 
   # Git hosting and CI.
   forgejo:
-    image: codeberg.org/forgejo/forgejo:17.0.2
+    image: codeberg.org/forgejo/forgejo:17.0.3
     restart: unless-stopped
     environment:
       FORGEJO__server__ROOT_URL: http://git.localhost/
@@ -57,11 +57,9 @@ services:
     restart: unless-stopped
     healthcheck: {test: "wget -qO /dev/null http://127.0.0.1", interval: 10s}
 
-  # Runs CI jobs with the host's Docker. A job cannot replace the runner it
-  # runs on, so the profile keeps `docker compose up` away from it; deploy.yml
-  # updates it separately.
+  # Deploy replaces its own runner separately, after the job exits.
   runner:
-    image: data.forgejo.org/forgejo/runner:13.2.2
+    image: data.forgejo.org/forgejo/runner:13.3.0
     profiles: [ci]
     restart: unless-stopped
     user: root # to use the Docker socket
@@ -80,7 +78,7 @@ services:
       RESTIC_REPOSITORY: /repo # or sftp:, s3:, b2:, rest: for off-site
       RESTIC_PASSWORD: # from the job's environment
     volumes:
-      - /var/lib/docker/volumes:/var/lib/docker/volumes # every volume on the server
+      - /var/lib/docker/volumes:/var/lib/docker/volumes:ro # every volume on the server
       - /srv/backup:/repo # put this on another disk
 
 volumes:
