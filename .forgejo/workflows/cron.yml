@@ -1,4 +1,4 @@
-# Nightly housekeeping. Add your own scheduled jobs here.
+# Nightly backup and cleanup on a dedicated Docker host.
 on:
   schedule:
     - cron: "0 2 * * *"
@@ -7,25 +7,23 @@ on:
 jobs:
   backup:
     runs-on: docker
-    container: docker:29.10.0-cli
+    container: docker:29.10.2-cli
     env:
       RESTIC_PASSWORD: ${{ secrets.RESTIC_PASSWORD }}
     steps:
       - run: git clone -q --depth 1 http://x:${{ forgejo.token }}@forgejo:3000/${{ forgejo.repository }} .
-      # Paused services cannot write, so every file is captured at one instant.
-      # The image is pulled first so that nothing downloads during the pause.
-      # The excluded files are Docker's own bookkeeping.
       - run: |
-          docker compose pull -q --policy missing restic
-          trap 'docker compose unpause' EXIT
-          docker compose pause
-          docker compose run --rm restic backup -q -e metadata.db -e backingFsBlockDev /var/lib/docker/volumes
-      - run: docker compose run --rm restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12
-      - run: docker compose run --rm restic check
-
-  # Remove unused images, containers, and build cache older than a week.
-  prune:
-    runs-on: docker
-    container: docker:29.10.0-cli
-    steps:
+          restic() { docker compose run --rm -T restic "$@"; }
+          volumes=/var/lib/docker/volumes
+          backup() { restic backup -q -e "$volumes/metadata.db" -e "$volumes/backingFsBlockDev" "$@" "$volumes"; }
+          # Copy the bulk first. Only the paused pass is a restore point.
+          backup
+          resume() {
+            docker compose unpause
+            # Paused containers appear unhealthy until their next check. Let it run before the next deploy.
+            timeout 60 sh -c 'while docker compose ps --format "{{.Health}}" | grep -qx unhealthy; do sleep 2; done'
+          }
+          (trap resume EXIT; docker compose pause; backup --tag paused)
+          restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12
+          restic check
       - run: docker system prune -af --filter until=168h
